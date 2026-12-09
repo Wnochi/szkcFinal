@@ -1,5 +1,9 @@
 "use client";
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   Area,
@@ -34,7 +38,7 @@ type DashboardSection =
   | "Sales & Orders"
   | "Inventory"
   | "Customers"
-  | "Staff & Roles"
+  | "Admin & Roles"
   | "Reports"
   | "Activity Log"
   | "Settings"
@@ -45,37 +49,22 @@ type OrganizationName =
   | "Appliances Division"
   | "Instruments Division"
   | "Vehicles Division";
-type Department =
-  | "Operations"
-  | "Sales"
-  | "Finance"
-  | "Warehouse"
-  | "Human Resources"
-  | "Engineering"
-  | "Procurement";
-type StaffRole =
-  | "Super Admin"
-  | "Organization Admin"
-  | "Manager"
-  | "Staff"
-  | "Viewer";
-type StaffStatus = "Active" | "Invited" | "Suspended";
+type AdminDept = "vehicle" | "musical" | "appliance" | "super" | "none";
+type StaffStatus = "Active" | "No access";
 
+// one row per admin account (Mongo `admins` collection)
 type StaffMember = {
   id: string;
   name: string;
   email: string;
-  organization:
-    | Exclude<OrganizationName, "All Organizations">
-    | "All Divisions";
-  department: Department;
-  role: StaffRole;
-  status: StaffStatus;
-  lastActive: string;
+  dept: AdminDept;
+  status: "verified" | "unverified";
+  added: string;
 };
 
 type SearchItem = {
   title: string;
+  keywords?: string;
   type: string;
   section: DashboardSection;
   organization?: Exclude<OrganizationName, "All Organizations">;
@@ -144,22 +133,23 @@ const organizationOptions: OrganizationName[] = [
   "Vehicles Division",
 ];
 const periodOptions: PeriodName[] = PERIODS;
-const departments: Department[] = [
-  "Operations",
-  "Sales",
-  "Finance",
-  "Warehouse",
-  "Human Resources",
-  "Engineering",
-  "Procurement",
+const deptOptions: { value: AdminDept; label: string }[] = [
+  { value: "none", label: "Unassigned" },
+  { value: "vehicle", label: "Vehicles Division" },
+  { value: "musical", label: "Instruments Division" },
+  { value: "appliance", label: "Appliances Division" },
+  { value: "super", label: "Super Admin (all divisions)" },
 ];
-const roles: StaffRole[] = [
-  "Super Admin",
-  "Organization Admin",
-  "Manager",
-  "Staff",
-  "Viewer",
-];
+const deptLabel = (dept: AdminDept): string =>
+  deptOptions.find((option) => option.value === dept)?.label ?? "Unassigned";
+const roleOf = (dept: AdminDept): string =>
+  dept === "super"
+    ? "Super Admin"
+    : dept === "none"
+      ? "—"
+      : "Organization Admin";
+const statusOf = (member: StaffMember): StaffStatus =>
+  member.status === "verified" ? "Active" : "No access";
 
 const navigation: { label: DashboardSection; icon: string; badge?: string }[] =
   [
@@ -168,7 +158,7 @@ const navigation: { label: DashboardSection; icon: string; badge?: string }[] =
     { label: "Sales & Orders", icon: "⌑" },
     { label: "Inventory", icon: "◈" },
     { label: "Customers", icon: "♙" },
-    { label: "Staff & Roles", icon: "♧" },
+    { label: "Admin & Roles", icon: "♧" },
     { label: "Reports", icon: "▤" },
     { label: "Activity Log", icon: "◷" },
     { label: "Settings", icon: "⚙" },
@@ -218,8 +208,6 @@ type DivisionDetail = {
   marginPct: number | null;
 };
 
-const searchItems: SearchItem[] = [];
-
 const formatCurrency = (value: number): string =>
   `₱${value.toLocaleString("en-PH")}`;
 
@@ -227,7 +215,7 @@ const statusStyle = (status: string): string => {
   if (status === "Active" || status === "Paid")
     return "bg-chart-2/10 text-chart-2";
   if (
-    status === "Invited" ||
+    status === "No access" ||
     status === "Pending" ||
     status === "Processing" ||
     status === "Review" ||
@@ -505,12 +493,16 @@ const Page: React.FC = () => {
   const [activeSection, setActiveSection] =
     useState<DashboardSection>("Overview");
   const [search, setSearch] = useState("");
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, resolvedTheme } = useTheme();
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
   const [searchOpen, setSearchOpen] = useState(false);
   const [organizationOpen, setOrganizationOpen] = useState(false);
   const [periodOpen, setPeriodOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -534,12 +526,11 @@ const Page: React.FC = () => {
   // Placeholder only; replaced with the real date after mount (see effect below).
   const [fallbackToday, setFallbackToday] = useState("1970-01-01");
   const [staff, setStaff] = useState<StaffMember[]>(initialStaff);
-  const [departmentFilter, setDepartmentFilter] = useState<
-    "All departments" | Department
-  >("All departments");
   const [staffStatusFilter, setStaffStatusFilter] = useState<
     "All statuses" | StaffStatus
   >("All statuses");
+  const [adminsLoaded, setAdminsLoaded] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [settings, setSettings] = useState({
     dailyDigest: true,
     lowStockAlerts: true,
@@ -610,14 +601,21 @@ const Page: React.FC = () => {
     detailParts.flatMap((p) => p.d.activities),
     (row) => row.time,
   );
-  const admins = divisions.admins;
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
-    if (admins) setStaff(admins);
-  }, [admins]);
+    fetch("/api/v1/superadmin/admins")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.admins) {
+          setStaff(data.admins);
+          setAdminsLoaded(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
   const router = useRouter();
   const logout = async () => {
     try {
@@ -845,7 +843,12 @@ const Page: React.FC = () => {
     return {
       name: meta.name,
       code: meta.code,
-      users: "—",
+      users: adminsLoaded
+        ? String(
+            staff.filter((member) => deptLabel(member.dept) === meta.name)
+              .length,
+          )
+        : NO_DATA,
       orders: live
         ? (orgSum
             ? Math.round(orgSum.orders)
@@ -867,14 +870,78 @@ const Page: React.FC = () => {
     };
   });
 
-  const searchResults = useMemo(() => {
-    if (!query) return [];
-    return searchItems
-      .filter((item) =>
-        `${item.title} ${item.type}`.toLowerCase().includes(query),
+  const orgOf = (name: string): SearchItem["organization"] =>
+    organizationOptions.find(
+      (option): option is Exclude<OrganizationName, "All Organizations"> =>
+        option !== "All Organizations" && option === name,
+    );
+  // titles are values the tables also filter on, so picking a result
+  // leaves the matching row visible
+  const searchItems: SearchItem[] = query
+    ? [
+        ...organizations.map(
+          (item): SearchItem => ({
+            title: item.name,
+            keywords: item.code,
+            type: "Organization",
+            section: "Organizations",
+            organization: orgOf(item.name),
+          }),
+        ),
+        ...orders.map(
+          (item): SearchItem => ({
+            title: item.id,
+            keywords: `${item.customer} ${item.status}`,
+            type: "Order",
+            section: "Sales & Orders",
+            organization: orgOf(item.organization),
+          }),
+        ),
+        ...inventory.map(
+          (item): SearchItem => ({
+            title: item.item,
+            keywords: item.sku,
+            type: "Inventory",
+            section: "Inventory",
+            organization: orgOf(item.organization),
+          }),
+        ),
+        ...customers.map(
+          (item): SearchItem => ({
+            title: item.name,
+            keywords: item.email,
+            type: "Customer",
+            section: "Customers",
+            organization: orgOf(item.organization),
+          }),
+        ),
+        ...staff.map(
+          (item): SearchItem => ({
+            title: item.name,
+            keywords: item.email,
+            type: "Admin",
+            section: "Admin & Roles",
+            organization: orgOf(deptLabel(item.dept)),
+          }),
+        ),
+      ]
+    : [];
+  const searchResults = searchItems
+    .filter((item) =>
+      `${item.title} ${item.keywords ?? ""} ${item.type}`
+        .toLowerCase()
+        .includes(query),
+    )
+    .slice(0, 8);
+
+  const lowStockAlertItems = settings.lowStockAlerts
+    ? inventory.filter(
+        (item) =>
+          (organization === "All Organizations" ||
+            item.organization === organization) &&
+          /critical|low/i.test(item.status),
       )
-      .slice(0, 6);
-  }, [query]);
+    : [];
 
   const matchingMetrics = metrics.filter((metric) =>
     metric.label.toLowerCase().includes(query),
@@ -945,17 +1012,15 @@ const Page: React.FC = () => {
   const visibleStaff = staff.filter(
     (member) =>
       (organization === "All Organizations" ||
-        member.organization === organization) &&
-      (departmentFilter === "All departments" ||
-        member.department === departmentFilter) &&
+        deptLabel(member.dept) === organization) &&
       (staffStatusFilter === "All statuses" ||
-        member.status === staffStatusFilter) &&
+        statusOf(member) === staffStatusFilter) &&
       matchesQuery(
         member.name,
         member.email,
-        member.organization,
-        member.department,
-        member.role,
+        deptLabel(member.dept),
+        roleOf(member.dept),
+        statusOf(member),
         member.id,
       ),
   );
@@ -963,19 +1028,89 @@ const Page: React.FC = () => {
     matchesQuery(item.action, item.user, item.target, item.type),
   );
 
-  const updateStaff = (
+  const changeAdmin = async (
     id: string,
-    field: "department" | "role",
-    value: Department | StaffRole,
-  ): void => {
-    setStaff((currentStaff) =>
-      currentStaff.map((member) =>
-        member.id === id
-          ? ({ ...member, [field]: value } as StaffMember)
-          : member,
-      ),
+    patch: { dept?: AdminDept; status?: "verified" | "unverified" },
+    done: string,
+  ): Promise<void> => {
+    setSavingId(id);
+    try {
+      const res = await fetch(`/api/v1/superadmin/admins/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.admins) {
+        setStaff(data.admins);
+        setNotice(done);
+      } else {
+        setNotice(data?.message ?? "Could not update this admin.");
+      }
+    } catch {
+      setNotice("Could not reach the server.");
+    } finally {
+      setSavingId(null);
+    }
+  };
+  const isSelf = (member: StaffMember): boolean =>
+    !!me?.email && member.email.toLowerCase() === me.email.toLowerCase();
+  const orgSelect = (member: StaffMember) => (
+    <select
+      aria-label={`Organization for ${member.name}`}
+      value={member.dept}
+      disabled={isSelf(member) || savingId === member.id}
+      title={isSelf(member) ? "You can't change your own access" : undefined}
+      onChange={(event) => {
+        const dept = event.target.value as AdminDept;
+        changeAdmin(
+          member.id,
+          { dept },
+          `${member.name} is now ${deptLabel(dept)}.`,
+        );
+      }}
+      className="h-9 w-full min-w-44 rounded-lg border border-input bg-background px-2 text-xs disabled:opacity-60"
+    >
+      {deptOptions.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+  const accessButton = (member: StaffMember) => {
+    const active = member.status === "verified";
+    const self = isSelf(member);
+    const needsOrg = !active && member.dept === "none";
+    return (
+      <button
+        type="button"
+        disabled={self || needsOrg || savingId === member.id}
+        title={
+          self
+            ? "You can't change your own access"
+            : needsOrg
+              ? "Assign an organization first"
+              : undefined
+        }
+        onClick={() =>
+          changeAdmin(
+            member.id,
+            { status: active ? "unverified" : "verified" },
+            active
+              ? `Access revoked for ${member.name}.`
+              : `${member.name} approved.`,
+          )
+        }
+        className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
+          active
+            ? "border-destructive/40 text-destructive hover:bg-destructive/10"
+            : "border-primary/40 text-primary hover:bg-primary/10"
+        }`}
+      >
+        {active ? "Revoke access" : "Approve"}
+      </button>
     );
-    setNotice("Staff assignment updated in mock data.");
   };
 
   const selectSearchResult = (result: SearchItem): void => {
@@ -988,7 +1123,7 @@ const Page: React.FC = () => {
 
   const downloadCsv = (fileName: string, rows: object[]): void => {
     if (!rows.length) {
-      setNotice("There is no mock data to export for this view.");
+      setNotice("There is no data to export for this view.");
       return;
     }
     const headers = Object.keys(rows[0]);
@@ -1014,51 +1149,39 @@ const Page: React.FC = () => {
   };
 
   const exportCurrentView = (): void => {
-    if (activeSection === "Staff & Roles") {
+    if (activeSection === "Admin & Roles") {
       downloadCsv(
-        "szkc-staff-and-roles-mock-data.csv",
-        visibleStaff.map(
-          ({
-            id,
-            name,
-            email,
-            organization: org,
-            department,
-            role,
-            status,
-            lastActive,
-          }) => ({
-            id,
-            name,
-            email,
-            organization: org,
-            department,
-            role,
-            status,
-            lastActive,
-          }),
-        ),
+        "szkc-admins-and-roles.csv",
+        visibleStaff.map(({ id, name, email, dept, status, added }) => ({
+          id,
+          name,
+          email,
+          organization: deptLabel(dept),
+          role: roleOf(dept),
+          status: status === "verified" ? "Active" : "No access",
+          added,
+        })),
       );
       return;
     }
     if (activeSection === "Organizations") {
-      downloadCsv("szkc-organizations-mock-data.csv", visibleOrganizations);
+      downloadCsv("szkc-organizations.csv", visibleOrganizations);
       return;
     }
     if (activeSection === "Sales & Orders") {
-      downloadCsv("szkc-orders-mock-data.csv", visibleOrders);
+      downloadCsv("szkc-orders.csv", visibleOrders);
       return;
     }
     if (activeSection === "Inventory") {
-      downloadCsv("szkc-inventory-mock-data.csv", visibleInventory);
+      downloadCsv("szkc-inventory.csv", visibleInventory);
       return;
     }
     if (activeSection === "Customers") {
-      downloadCsv("szkc-customers-mock-data.csv", visibleCustomers);
+      downloadCsv("szkc-customers.csv", visibleCustomers);
       return;
     }
     downloadCsv(
-      "szkc-dashboard-mock-data.csv",
+      "szkc-dashboard.csv",
       metrics.map(({ label, value, change }) => ({
         metric: label,
         value,
@@ -1089,18 +1212,18 @@ const Page: React.FC = () => {
     "Sales & Orders": "Review recent orders across every organization.",
     Inventory: "Monitor stock levels and replenishment needs.",
     Customers: "Review customer accounts and purchasing activity.",
-    "Staff & Roles":
-      "View organization users and manage department and role assignments.",
-    Reports: "Review revenue summaries and export mock reports.",
+    "Admin & Roles":
+      "Approve admin accounts, assign each to an organization, and revoke access.",
+    Reports: "Review revenue summaries and export reports.",
     "Activity Log": "Review recent administrative and organization events.",
-    Settings: "Manage organization-wide preferences for this prototype.",
+    Settings: "Manage appearance and workspace preferences.",
     "Design System":
       "Preview the shadcn theme tokens used across the dashboard.",
   };
 
   return (
     <div
-      className={`${darkMode ? "dark" : ""} min-h-screen bg-background text-foreground`}
+      className="min-h-screen bg-background text-foreground"
       onClick={closeMenus}
     >
       <div className="flex min-h-screen">
@@ -1181,18 +1304,15 @@ const Page: React.FC = () => {
               {!sidebarCollapsed && "Collapse sidebar"}
             </button>
             {!sidebarCollapsed && (
-              <button
-                type="button"
-                onClick={() =>
-                  setNotice("Admin support contact: support@szkc.com")
-                }
-                className="w-full rounded-lg border border-sidebar-border bg-sidebar-accent/50 p-3 text-left"
+              <a
+                href="mailto:support@szkc.com"
+                className="block w-full rounded-lg border border-sidebar-border bg-sidebar-accent/50 p-3 text-left"
               >
                 <p className="text-xs font-semibold">Need help?</p>
                 <p className="mt-1 text-[10px] text-sidebar-foreground/60">
-                  Visit admin support
+                  Email admin support
                 </p>
-              </button>
+              </a>
             )}
           </div>
         </aside>
@@ -1229,7 +1349,7 @@ const Page: React.FC = () => {
                     {searchResults.length ? (
                       searchResults.map((result) => (
                         <button
-                          key={result.title}
+                          key={`${result.type}-${result.title}`}
                           type="button"
                           onClick={() => selectSearchResult(result)}
                           className="flex w-full items-start justify-between gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-accent"
@@ -1244,7 +1364,7 @@ const Page: React.FC = () => {
                       ))
                     ) : (
                       <p className="px-3 py-3 text-xs text-muted-foreground">
-                        No mock records match “{search}”.
+                        No records match “{search}”.
                       </p>
                     )}
                   </div>
@@ -1338,14 +1458,47 @@ const Page: React.FC = () => {
                   className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-border text-sm hover:bg-accent"
                 >
                   ♧
-                  <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-destructive" />
+                  {lowStockAlertItems.length > 0 && (
+                    <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-destructive" />
+                  )}
                 </button>
                 {notificationsOpen && (
                   <div className="absolute right-0 top-10 z-40 w-64 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg">
                     <p className="text-sm font-semibold">Notifications</p>
-                    <p className="mt-3 text-xs text-muted-foreground">
-                      No data
-                    </p>
+                    {lowStockAlertItems.length ? (
+                      <>
+                        <ul className="mt-3 space-y-2">
+                          {lowStockAlertItems.slice(0, 5).map((item) => (
+                            <li
+                              key={`${item.organization}-${item.sku}`}
+                              className="text-xs"
+                            >
+                              <span className="font-medium">{item.item}</span>
+                              <span className="block text-[10px] text-muted-foreground">
+                                {item.status} · {item.stock} left ·{" "}
+                                {item.organization}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotificationsOpen(false);
+                            navigateTo("Inventory");
+                          }}
+                          className="mt-3 text-xs font-medium text-primary hover:underline"
+                        >
+                          View all {lowStockAlertItems.length} in Inventory
+                        </button>
+                      </>
+                    ) : (
+                      <p className="mt-3 text-xs text-muted-foreground">
+                        {settings.lowStockAlerts
+                          ? "No alerts right now."
+                          : "Low-stock alerts are turned off in Settings."}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1355,11 +1508,12 @@ const Page: React.FC = () => {
                 aria-label="Toggle dark mode"
                 onClick={(event) => {
                   event.stopPropagation();
-                  setTheme((theme) => (theme === "light" ? "dark" : "light"));
+                  setTheme(resolvedTheme === "dark" ? "light" : "dark");
                 }}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-sm hover:bg-accent"
               >
-                {theme === "light" ? "☀" : "◐"}
+                <span className="dark:hidden">☾</span>
+                <span className="hidden dark:inline">☀</span>
               </button>
               <div className="flex shrink-0 items-center gap-2 pl-1">
                 <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
@@ -1934,111 +2088,73 @@ const Page: React.FC = () => {
                 />
               ))}
 
-            {activeSection === "Staff & Roles" &&
-              (visibleStaff.length ? (
+            {activeSection === "Admin & Roles" &&
+              (adminsLoaded ? (
                 <section className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
                   <div className="flex flex-col gap-4 border-b border-border p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
                     <div>
-                      <h2 className="text-sm font-semibold">Staff & Roles</h2>
+                      <h2 className="text-sm font-semibold">Admin & Roles</h2>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Assign each mock user to a department and role. Updates
-                        are held in local page state.
+                        Approve new admins, choose which organization each one
+                        manages, and revoke access when needed. Changes save
+                        right away.
                       </p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <select
-                        aria-label="Filter by department"
-                        value={departmentFilter}
-                        onChange={(event) =>
-                          setDepartmentFilter(
-                            event.target.value as
-                              | "All departments"
-                              | Department,
-                          )
-                        }
-                        className="rounded-lg border border-border bg-background px-3 py-2 text-xs"
-                      >
-                        <option>All departments</option>
-                        {departments.map((department) => (
-                          <option key={department} value={department}>
-                            {department}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label="Filter by status"
-                        value={staffStatusFilter}
-                        onChange={(event) =>
-                          setStaffStatusFilter(
-                            event.target.value as "All statuses" | StaffStatus,
-                          )
-                        }
-                        className="rounded-lg border border-border bg-background px-3 py-2 text-xs"
-                      >
-                        <option>All statuses</option>
-                        <option>Active</option>
-                        <option>Invited</option>
-                        <option>Suspended</option>
-                      </select>
-                    </div>
+                    <select
+                      aria-label="Filter by status"
+                      value={staffStatusFilter}
+                      onChange={(event) =>
+                        setStaffStatusFilter(
+                          event.target.value as "All statuses" | StaffStatus,
+                        )
+                      }
+                      className="h-9 rounded-lg border border-input bg-background px-3 text-xs"
+                    >
+                      <option>All statuses</option>
+                      <option>Active</option>
+                      <option>No access</option>
+                    </select>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 border-b border-border p-4 sm:grid-cols-4">
-                    <div className="rounded-lg bg-muted/50 p-3">
-                      <p className="text-[10px] text-muted-foreground">
-                        Total users
-                      </p>
-                      <p className="mt-1 text-lg font-semibold">
-                        {visibleStaff.length}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-muted/50 p-3">
-                      <p className="text-[10px] text-muted-foreground">
-                        Active
-                      </p>
-                      <p className="mt-1 text-lg font-semibold">
-                        {
-                          visibleStaff.filter(
-                            (member) => member.status === "Active",
-                          ).length
-                        }
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-muted/50 p-3">
-                      <p className="text-[10px] text-muted-foreground">
-                        Invited
-                      </p>
-                      <p className="mt-1 text-lg font-semibold">
-                        {
-                          visibleStaff.filter(
-                            (member) => member.status === "Invited",
-                          ).length
-                        }
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-muted/50 p-3">
-                      <p className="text-[10px] text-muted-foreground">
-                        Departments
-                      </p>
-                      <p className="mt-1 text-lg font-semibold">
-                        {
-                          new Set(
-                            visibleStaff.map((member) => member.department),
-                          ).size
-                        }
-                      </p>
-                    </div>
+                  <div className="grid grid-cols-2 gap-3 border-b border-border p-4 sm:grid-cols-4 sm:p-5">
+                    {[
+                      ["Total admins", visibleStaff.length],
+                      [
+                        "Active",
+                        visibleStaff.filter(
+                          (member) => member.status === "verified",
+                        ).length,
+                      ],
+                      [
+                        "No access",
+                        visibleStaff.filter(
+                          (member) => member.status !== "verified",
+                        ).length,
+                      ],
+                      [
+                        "Super admins",
+                        visibleStaff.filter((member) => member.dept === "super")
+                          .length,
+                      ],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-lg bg-muted/50 p-3">
+                        <p className="text-[10px] text-muted-foreground">
+                          {label}
+                        </p>
+                        <p className="mt-1 text-lg font-semibold">{value}</p>
+                      </div>
+                    ))}
                   </div>
                   <div className="hidden overflow-x-auto md:block">
-                    <table className="w-full min-w-[1040px] text-left text-xs">
+                    <table className="w-full min-w-[920px] text-left text-xs">
                       <thead className="bg-muted/60 text-muted-foreground">
                         <tr>
                           {[
-                            "User",
+                            "Admin",
                             "Organization",
-                            "Department",
                             "Role",
                             "Status",
-                            "Last active",
+                            "Added",
+                            "Access",
                           ].map((label) => (
                             <th key={label} className="px-4 py-3 font-medium">
                               {label}
@@ -2053,166 +2169,95 @@ const Page: React.FC = () => {
                             className="border-t border-border"
                           >
                             <td className="px-4 py-3">
-                              <div className="flex items-center gap-2.5">
-                                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent text-[10px] font-semibold text-primary">
-                                  {member.name
-                                    .split(" ")
-                                    .map((part) => part[0])
-                                    .join("")}
-                                </span>
-                                <span>
-                                  <span className="block font-medium">
-                                    {member.name}
-                                  </span>
-                                  <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                                    {member.email} · {member.id}
-                                  </span>
-                                </span>
+                              <div className="flex items-center gap-3">
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+                                  {(member.name || member.email)
+                                    .charAt(0)
+                                    .toUpperCase()}
+                                </div>
+                                <div>
+                                  <p className="font-medium">
+                                    {member.name || "—"}
+                                    {isSelf(member) && (
+                                      <span className="ml-2 text-[10px] text-muted-foreground">
+                                        (you)
+                                      </span>
+                                    )}
+                                  </p>
+                                  <p className="text-[10px] text-muted-foreground">
+                                    {member.email}
+                                  </p>
+                                </div>
                               </div>
                             </td>
-                            <td className="px-4 py-3">{member.organization}</td>
+                            <td className="px-4 py-3">{orgSelect(member)}</td>
                             <td className="px-4 py-3">
-                              <select
-                                aria-label={`Department for ${member.name}`}
-                                value={member.department}
-                                onChange={(event) =>
-                                  updateStaff(
-                                    member.id,
-                                    "department",
-                                    event.target.value as Department,
-                                  )
-                                }
-                                className="max-w-40 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
-                              >
-                                {departments.map((department) => (
-                                  <option key={department} value={department}>
-                                    {department}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="px-4 py-3">
-                              <select
-                                aria-label={`Role for ${member.name}`}
-                                value={member.role}
-                                onChange={(event) =>
-                                  updateStaff(
-                                    member.id,
-                                    "role",
-                                    event.target.value as StaffRole,
-                                  )
-                                }
-                                className="max-w-44 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
-                              >
-                                {roles.map((role) => (
-                                  <option key={role} value={role}>
-                                    {role}
-                                  </option>
-                                ))}
-                              </select>
+                              {roleOf(member.dept)}
                             </td>
                             <td className="px-4 py-3">
                               <span
-                                className={`rounded-full px-2 py-1 text-[10px] ${statusStyle(member.status)}`}
+                                className={`rounded-full px-2 py-1 text-[10px] ${statusStyle(statusOf(member))}`}
                               >
-                                {member.status}
+                                {statusOf(member)}
                               </span>
                             </td>
                             <td className="px-4 py-3 text-muted-foreground">
-                              {member.lastActive}
+                              {member.added}
+                            </td>
+                            <td className="px-4 py-3">
+                              {accessButton(member)}
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                  <div className="space-y-3 p-3 md:hidden">
+                  <div className="space-y-3 p-4 md:hidden">
                     {visibleStaff.map((member) => (
                       <article
                         key={member.id}
-                        className="rounded-xl border border-border p-3"
+                        className="rounded-lg border border-border p-3"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-[10px] font-semibold text-primary">
-                              {member.name
-                                .split(" ")
-                                .map((part) => part[0])
-                                .join("")}
-                            </span>
-                            <div>
-                              <p className="text-xs font-semibold">
-                                {member.name}
-                              </p>
-                              <p className="mt-0.5 text-[10px] text-muted-foreground">
-                                {member.email}
-                              </p>
-                            </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold">
+                              {member.name || "—"}
+                              {isSelf(member) && (
+                                <span className="ml-2 text-[10px] font-normal text-muted-foreground">
+                                  (you)
+                                </span>
+                              )}
+                            </p>
+                            <p className="truncate text-[10px] text-muted-foreground">
+                              {member.email}
+                            </p>
                           </div>
                           <span
-                            className={`rounded-full px-2 py-1 text-[10px] ${statusStyle(member.status)}`}
+                            className={`shrink-0 rounded-full px-2 py-1 text-[10px] ${statusStyle(statusOf(member))}`}
                           >
-                            {member.status}
+                            {statusOf(member)}
                           </span>
                         </div>
-                        <p className="mt-3 text-[10px] text-muted-foreground">
-                          {member.organization} · {member.lastActive}
+                        <p className="mt-2 text-[10px] text-muted-foreground">
+                          {roleOf(member.dept)} · added {member.added}
                         </p>
-                        <div className="mt-3 grid grid-cols-2 gap-2">
-                          <label className="space-y-1 text-[10px] text-muted-foreground">
-                            Department
-                            <select
-                              aria-label={`Department for ${member.name}`}
-                              value={member.department}
-                              onChange={(event) =>
-                                updateStaff(
-                                  member.id,
-                                  "department",
-                                  event.target.value as Department,
-                                )
-                              }
-                              className="w-full rounded-md border border-border bg-background px-2 py-2 text-xs text-foreground"
-                            >
-                              {departments.map((department) => (
-                                <option key={department} value={department}>
-                                  {department}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <label className="space-y-1 text-[10px] text-muted-foreground">
-                            Role
-                            <select
-                              aria-label={`Role for ${member.name}`}
-                              value={member.role}
-                              onChange={(event) =>
-                                updateStaff(
-                                  member.id,
-                                  "role",
-                                  event.target.value as StaffRole,
-                                )
-                              }
-                              className="w-full rounded-md border border-border bg-background px-2 py-2 text-xs text-foreground"
-                            >
-                              {roles.map((role) => (
-                                <option key={role} value={role}>
-                                  {role}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                        <div className="mt-3 flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            {orgSelect(member)}
+                          </div>
+                          {accessButton(member)}
                         </div>
                       </article>
                     ))}
                   </div>
                   {visibleStaff.length === 0 && (
                     <p className="p-8 text-center text-sm text-muted-foreground">
-                      No users match these filters.
+                      No admins match these filters.
                     </p>
                   )}
                 </section>
               ) : (
-                <NoData title="Staff & Roles" note="No staff data yet." />
+                <NoData title="Admin & Roles" note="No admin data yet." />
               ))}
 
             {activeSection === "Reports" && (
@@ -2301,7 +2346,7 @@ const Page: React.FC = () => {
                   <div className="border-b border-border p-4 sm:p-5">
                     <h2 className="text-sm font-semibold">Activity log</h2>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Recent mock events across the admin workspace.
+                      Recent events across the organizations.
                     </p>
                   </div>
                   <div className="divide-y divide-border">
@@ -2341,7 +2386,7 @@ const Page: React.FC = () => {
                     Organization preferences
                   </h2>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Prototype settings apply only to this page session.
+                    Most settings here apply only until the page reloads.
                   </p>
                   <label className="mt-5 block space-y-1.5 text-xs font-medium">
                     Workspace name
@@ -2366,15 +2411,39 @@ const Page: React.FC = () => {
                       ))}
                     </select>
                   </label>
+                  <div className="mt-4 space-y-1.5 text-xs font-medium">
+                    <p>Appearance</p>
+                    <div
+                      role="group"
+                      aria-label="Appearance"
+                      className="grid grid-cols-3 gap-2"
+                    >
+                      {(["light", "dark", "system"] as const).map((option) => (
+                        <button
+                          key={option}
+                          type="button"
+                          aria-pressed={mounted && theme === option}
+                          onClick={() => setTheme(option)}
+                          className={`h-10 rounded-lg border text-sm font-normal capitalize ${
+                            mounted && theme === option
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-input bg-background hover:bg-accent"
+                          }`}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <p className="mt-4 text-[10px] text-muted-foreground">
-                    Changes to the workspace name are visual only in this
-                    mockup.
+                    Appearance is remembered on this device. The workspace name
+                    is not saved yet.
                   </p>
                 </article>
                 <article className="rounded-xl border border-border bg-card p-4 shadow-sm sm:p-5">
                   <h2 className="text-sm font-semibold">Notifications</h2>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Choose which sample updates appear in your workspace.
+                    Choose which alerts appear in the notification bell. Only low-stock alerts are used for now.
                   </p>
                   <div className="mt-4 space-y-4">
                     {(
@@ -2468,7 +2537,7 @@ const Page: React.FC = () => {
                     Operations, in focus.
                   </p>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Geist Sans · clear, compact, and readable across devices.
+                    Inter · clear, compact, and readable across devices.
                   </p>
                 </div>
               </section>
@@ -2540,7 +2609,7 @@ const Page: React.FC = () => {
               }}
               className="mt-5 w-full rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
             >
-              Download current mock data CSV
+              Download current data CSV
             </button>
           </section>
         </div>
