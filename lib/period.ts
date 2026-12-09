@@ -2,6 +2,7 @@ export type PeriodName =
   | "Last 7 days"
   | "Last 30 days"
   | "This month"
+  | "This week"
   | "This quarter"
   | "YTD"
   | "Last 12 months"
@@ -14,6 +15,7 @@ export const PERIODS: PeriodName[] = [
   "This quarter",
   "This month",
   "Last 30 days",
+  "This week",
   "Last 7 days",
 ];
 
@@ -62,6 +64,13 @@ export function windowFor(
 ): Window {
   const monthStart = `${today.slice(0, 8)}01`;
   switch (period) {
+    case "This week": {
+      // Monday to today, compared with the same elapsed days of the previous week
+      const start = addDays(today, -((toDate(today).getUTCDay() + 6) % 7));
+      const len = daysBetween(start, today);
+      const prevStart = addDays(start, -7);
+      return { start, end: today, prevStart, prevEnd: addDays(prevStart, len) };
+    }
     case "Last 7 days":
       return { start: addDays(today, -6), end: today, prevStart: addDays(today, -13), prevEnd: addDays(today, -7) };
     case "Last 30 days":

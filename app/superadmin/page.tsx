@@ -41,8 +41,7 @@ type DashboardSection =
   | "Admin & Roles"
   | "Reports"
   | "Activity Log"
-  | "Settings"
-  | "Design System";
+  | "Settings";
 
 type OrganizationName =
   | "All Organizations"
@@ -95,7 +94,7 @@ const metricDefinitions: MetricDefinition[] = [
     values: [4, 5, 3, 6, 4, 7, 5, 6, 4, 7, 5, 6],
   },
   {
-    label: "Completed Orders",
+    label: "Orders",
     icon: "▣",
     chart: "var(--chart-2)",
     values: [3, 5, 4, 6, 5, 7, 4, 5, 6, 4, 7, 6],
@@ -531,12 +530,7 @@ const Page: React.FC = () => {
   >("All statuses");
   const [adminsLoaded, setAdminsLoaded] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [settings, setSettings] = useState({
-    dailyDigest: true,
-    lowStockAlerts: true,
-    securityAlerts: true,
-    weeklyReport: false,
-  });
+  const [settings, setSettings] = useState({ lowStockAlerts: true });
 
   useEffect(() => {
     setFallbackToday(
@@ -1217,8 +1211,6 @@ const Page: React.FC = () => {
     Reports: "Review revenue summaries and export reports.",
     "Activity Log": "Review recent administrative and organization events.",
     Settings: "Manage appearance and workspace preferences.",
-    "Design System":
-      "Preview the shadcn theme tokens used across the dashboard.",
   };
 
   return (
@@ -1280,15 +1272,6 @@ const Page: React.FC = () => {
                 )}
               </button>
             ))}
-            <button
-              type="button"
-              title={sidebarCollapsed ? "Design System" : undefined}
-              onClick={() => navigateTo("Design System")}
-              className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-left text-xs ${activeSection === "Design System" ? "bg-sidebar-accent font-semibold text-sidebar-accent-foreground" : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60"}`}
-            >
-              <span className="w-4 text-center">☷</span>
-              {!sidebarCollapsed && "Design System"}
-            </button>
           </nav>
           <div className="mt-auto space-y-3 pt-6">
             <button
@@ -1547,13 +1530,6 @@ const Page: React.FC = () => {
                   {item.label}
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() => navigateTo("Design System")}
-                className={`shrink-0 rounded-md px-2.5 py-1.5 text-[11px] ${activeSection === "Design System" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent"}`}
-              >
-                Design System
-              </button>
             </div>
             <div className="flex gap-2 overflow-x-auto px-3 pb-2 sm:hidden">
               <select
@@ -2388,13 +2364,6 @@ const Page: React.FC = () => {
                   <p className="mt-1 text-xs text-muted-foreground">
                     Most settings here apply only until the page reloads.
                   </p>
-                  <label className="mt-5 block space-y-1.5 text-xs font-medium">
-                    Workspace name
-                    <input
-                      defaultValue="SZKC Industry"
-                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    />
-                  </label>
                   <label className="mt-4 block space-y-1.5 text-xs font-medium">
                     Default organization
                     <select
@@ -2435,111 +2404,46 @@ const Page: React.FC = () => {
                       ))}
                     </div>
                   </div>
+                  <div className="mt-4 grid grid-cols-5 gap-2">
+                    {[
+                      ["Primary", "bg-primary text-primary-foreground"],
+                      ["Secondary", "bg-secondary text-secondary-foreground"],
+                      ["Muted", "bg-muted text-muted-foreground"],
+                      ["Accent", "bg-accent text-accent-foreground"],
+                      ["Alert", "bg-destructive text-background"],
+                    ].map(([name, style]) => (
+                      <div
+                        key={name}
+                        className={`flex h-12 items-end rounded-lg border border-border p-1.5 text-[9px] font-medium ${style}`}
+                      >
+                        {name}
+                      </div>
+                    ))}
+                  </div>
                   <p className="mt-4 text-[10px] text-muted-foreground">
-                    Appearance is remembered on this device. The workspace name
-                    is not saved yet.
+                    Appearance is remembered on this device. Default
+                    organization applies until the page reloads.
                   </p>
                 </article>
                 <article className="rounded-xl border border-border bg-card p-4 shadow-sm sm:p-5">
                   <h2 className="text-sm font-semibold">Notifications</h2>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Choose which alerts appear in the notification bell. Only low-stock alerts are used for now.
+                    Show low-stock alerts in the notification bell. Applies until the page reloads.
                   </p>
                   <div className="mt-4 space-y-4">
-                    {(
-                      [
-                        ["dailyDigest", "Daily operations digest"],
-                        ["lowStockAlerts", "Low-stock alerts"],
-                        ["securityAlerts", "Security and access alerts"],
-                        ["weeklyReport", "Weekly performance report"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <label
-                        key={key}
-                        className="flex items-center justify-between gap-4 text-xs"
-                      >
-                        <span>{label}</span>
-                        <input
-                          type="checkbox"
-                          checked={settings[key]}
-                          onChange={(event) =>
-                            setSettings((current) => ({
-                              ...current,
-                              [key]: event.target.checked,
-                            }))
-                          }
-                          className="h-4 w-4 accent-primary"
-                        />
-                      </label>
-                    ))}
+                    <label className="flex items-center justify-between gap-4 text-xs">
+                      <span>Low-stock alerts</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.lowStockAlerts}
+                        onChange={(event) =>
+                          setSettings({ lowStockAlerts: event.target.checked })
+                        }
+                        className="h-4 w-4 accent-primary"
+                      />
+                    </label>
                   </div>
                 </article>
-              </section>
-            )}
-
-            {activeSection === "Design System" && (
-              <section className="rounded-xl border border-border bg-card p-4 shadow-sm sm:p-6">
-                <h2 className="text-sm font-semibold">Theme tokens</h2>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Color swatches use shadcn semantic tokens so they follow the
-                  active theme.
-                </p>
-                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                  {[
-                    {
-                      name: "Background",
-                      style: "bg-background text-foreground border-border",
-                    },
-                    {
-                      name: "Foreground",
-                      style: "bg-foreground text-background",
-                    },
-                    {
-                      name: "Primary",
-                      style: "bg-primary text-primary-foreground",
-                    },
-                    {
-                      name: "Secondary",
-                      style: "bg-secondary text-secondary-foreground",
-                    },
-                    { name: "Muted", style: "bg-muted text-muted-foreground" },
-                    {
-                      name: "Accent",
-                      style: "bg-accent text-accent-foreground",
-                    },
-                    {
-                      name: "Destructive",
-                      style: "bg-destructive text-background",
-                    },
-                    {
-                      name: "Card",
-                      style: "bg-card text-card-foreground border-border",
-                    },
-                    {
-                      name: "Sidebar",
-                      style:
-                        "dark bg-sidebar text-sidebar-foreground border-sidebar-border",
-                    },
-                  ].map((token) => (
-                    <div
-                      key={token.name}
-                      className={`flex min-h-20 items-end rounded-xl border p-3 text-xs font-medium ${token.style}`}
-                    >
-                      {token.name}
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-6 rounded-xl border border-border p-4">
-                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-primary">
-                    Typography
-                  </p>
-                  <p className="mt-2 text-2xl font-semibold tracking-tight">
-                    Operations, in focus.
-                  </p>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Inter · clear, compact, and readable across devices.
-                  </p>
-                </div>
               </section>
             )}
           </div>
